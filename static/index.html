@@ -2642,12 +2642,12 @@ async function fetchDiscogs() {
     prev.innerHTML = `<div class="discogs-preview">
       ${d.cover_file ? `<img src="${imgSrc(d.cover_file, 's')}" alt="cover" onerror="${imgFallback(d.cover_file)}">` : '<div style="width:60px;height:60px;background:var(--surface);border-radius:2px;display:flex;align-items:center;justify-content:center;color:var(--groove)">♪</div>'}
       <div class="discogs-preview-info">
-        <div class="discogs-preview-artist">${esc(d.artist)}</div>
+        <div class="discogs-preview-artist">${esc(displayArtist(d.artist))}</div>
         <div class="discogs-preview-title">${esc(d.title)}</div>
         <div class="discogs-preview-meta">${esc(d.label)} · ${d.year||''} · ${esc(d.format)}</div>
       </div>
     </div>${d.wishlist_match
-      ? `<div style="margin-top:0.5rem;padding:0.5rem 0.75rem;background:#FFF3CD;border:1px solid #FFE69C;border-radius:var(--radius);font-size:12px;color:#856404">♡ <strong>${esc(d.wishlist_match.artist)} — ${esc(d.wishlist_match.title)}</strong> is on your wishlist — you'll be prompted to mark it fulfilled on save</div>`
+      ? `<div style="margin-top:0.5rem;padding:0.5rem 0.75rem;background:#FFF3CD;border:1px solid #FFE69C;border-radius:var(--radius);font-size:12px;color:#856404">♡ <strong>${esc(displayArtist(d.wishlist_match.artist))} — ${esc(d.wishlist_match.title)}</strong> is on your wishlist — you'll be prompted to mark it fulfilled on save</div>`
       : ''}`;
     toast('Metadata fetched', 'success');
   } catch(e) {
@@ -2702,7 +2702,7 @@ async function saveRecord() {
     await loadRecords();
     toast(editingId ? 'Record updated' : 'Record added', 'success');
     if (match) {
-      if (confirm(`"${match.artist} — ${match.title}" is on your wishlist. Mark as fulfilled?`)) {
+      if (confirm(`"${displayArtist(match.artist)} — ${match.title}" is on your wishlist. Mark as fulfilled?`)) {
         const wishlistNotes = match.notes || '';
         const existingNotes = payload.notes || '';
         const combinedNotes = wishlistNotes
@@ -4127,7 +4127,7 @@ function emptyState() {
 
 function displayArtist(name) {
   const s = String(name || '');
-  return cleanArtists ? s.replace(/ \(\d+\)$/, '') : s;
+  return cleanArtists ? s.replace(/ \(\d+\)(?=,|$)/g, '') : s;
 }
 
 const COND_LABELS = {
@@ -4214,7 +4214,12 @@ function esc(s) {
 function val(id) { return document.getElementById(id)?.value || ''; }
 function setField(id, v) { const el = document.getElementById(id); if (el) el.value = v ?? ''; }
 
-function openModal(id) { document.getElementById(id).classList.add('open'); }
+function openModal(id) {
+  const backdrop = document.getElementById(id);
+  // Closed modals are only hidden, so they keep their old scroll position.
+  backdrop.querySelector('.modal').scrollTop = 0;
+  backdrop.classList.add('open');
+}
 function closeModal(id) {
   document.getElementById(id).classList.remove('open');
   if (id === 'modal-scanner') stopScanner();
