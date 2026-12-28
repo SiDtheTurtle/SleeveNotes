@@ -79,6 +79,23 @@ Fast, isolated tests that run against the FastAPI app directly with a fresh SQLi
 
 ---
 
+### Barcodes — `layer1/test_barcodes.py`
+
+*Barcodes are saved from the `identifiers` in a Discogs release and returned with each record.*
+
+| Test | Purpose | Expected outcome |
+|------|---------|-----------------|
+| `test_normalise_barcode` | Differently typed barcodes compare as equal | Spaces and dashes removed; 13 digits with a leading zero become 12 |
+| `test_fetch_saves_barcodes` | Adding a release saves its barcodes | `barcodes` on the record holds each distinct barcode; other identifier types ignored |
+| `test_refresh_replaces_barcodes` | Refresh updates an existing record's barcodes | Old barcode gone, new ones present |
+| `test_sync_refresh_saves_barcodes` | The background refresh after a sync saves barcodes | `barcodes` filled in |
+| `test_records_can_share_a_barcode` | One barcode can belong to several releases | Both records list it |
+| `test_record_without_barcodes` | Records with none saved still list | `barcodes` is `[]` |
+| `test_reset_clears_barcodes` | Format and factory reset clear the table | No rows left |
+| `test_restoring_backup_without_barcodes_table` | Backups from before this table still restore | Records listed on the first request; table exists |
+
+---
+
 ### Discogs Search — `layer1/test_discogs_search.py`
 
 *`GET /api/discogs/search` — Discogs `/database/search` is mocked.*
