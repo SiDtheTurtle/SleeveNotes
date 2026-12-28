@@ -11,6 +11,9 @@ pytest
 No container, no Discogs account, no environment variables. Each test gets a
 fresh SQLite database; Discogs calls are mocked.
 
+The Layer 2 browser tests also need Chromium (`playwright install chromium`).
+They are skipped, with the reason shown by `pytest -rs`, if it isn't installed.
+
 ---
 
 ## Layer 1 — API Tests
@@ -191,3 +194,17 @@ Fast, isolated tests that run against the FastAPI app directly with a fresh SQLi
 | `test_download_all_images_generates_derivatives` | Downloading a cover also writes its derivatives | `_m` and `_s` exist alongside `r12345_01.jpeg` |
 
 ---
+
+## Layer 2 — Browser Tests
+
+Drive the real frontend in headless Chromium against a temporary server with an empty database. Discogs lookups are mocked in the browser.
+
+---
+
+### Add / Edit form — `layer2/test_record_form.py`
+
+| Test | Purpose | Expected outcome |
+|------|---------|-----------------|
+| `test_multi_artist_numbers_hidden` | Bracketed numbers are removed from every artist (#104) | Preview, wishlist notice, fulfil prompt and table show clean names; the Artist field and saved record keep the originals |
+| `test_artist_numbers_shown_when_setting_off` | Clean artist names can be turned off | Table shows the numbers when `clean_artists` is `false` |
+| `test_form_reopens_at_top` | The form doesn't keep its old scroll position (#103) | After saving while scrolled down, Add and Edit both open at the top |
