@@ -1032,6 +1032,11 @@
     flex-direction: column;
     gap: 1rem;
   }
+  /* Room for both header buttons on the narrowest phones */
+  @media (max-width: 400px) {
+    header { padding: 0 0.5rem; }
+    .header-actions { gap: 0.375rem; }
+  }
 </style>
 </head>
 <body>
@@ -1053,6 +1058,12 @@
   </div>
 </div>
 
+<svg style="display:none" aria-hidden="true">
+  <symbol id="icon-scan" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1 4.5V1h3.5M11.5 1H15v3.5M15 11.5V15h-3.5M4.5 15H1v-3.5M4.5 5v6M7 5v6M9 5v6M11.5 5v6"/>
+  </symbol>
+</svg>
+
 <div id="sticky-top">
 <header>
   <div class="logo">
@@ -1061,6 +1072,7 @@
   </div>
   <div class="header-actions">
     <button id="btn-add-record" class="btn btn-primary btn-sm" onclick="openAdd()">+ Add Record</button>
+    <button id="btn-scan-record" class="btn btn-primary btn-sm hidden" onclick="scanToAdd()" aria-label="Scan barcode to find or add a record" title="Scan barcode to find or add a record"><svg width="16" height="16" aria-hidden="true"><use href="#icon-scan"/></svg></button>
     <button id="btn-settings" class="btn btn-ghost btn-icon" onclick="openSettings()" title="Settings" style="color:var(--groove)">⚙</button>
   </div>
 </header>
@@ -1191,6 +1203,7 @@
               <input class="form-control" type="text" id="f-barcode" placeholder="e.g. 602577603679" onkeydown="if(event.key==='Enter'){event.preventDefault();openBarcodeSearch(id=>{setField('f-discogs-id',id);fetchDiscogs();})}">
               <div style="display:flex;gap:0.5rem;margin-top:0.5rem">
                 <button class="btn btn-secondary btn-sm" id="barcode-search-btn" onclick="openBarcodeSearch(id=>{setField('f-discogs-id',id);fetchDiscogs();})">Search</button>
+                <button class="btn btn-secondary btn-sm hidden" id="barcode-scan-btn" onclick="openScanner(id=>{setField('f-discogs-id',id);fetchDiscogs();})" aria-label="Scan barcode" title="Scan barcode"><svg width="16" height="16" aria-hidden="true"><use href="#icon-scan"/></svg></button>
               </div>
             </div>
           </div>
@@ -1323,6 +1336,19 @@
   </div>
 </div>
 
+<!-- ── Barcode Scanner Modal (stacked over #modal-form) ── -->
+<div class="modal-backdrop" id="modal-scanner">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header">
+      <span class="modal-title">Scan barcode</span>
+      <button class="btn btn-ghost btn-icon" onclick="closeModal('modal-scanner')" aria-label="Close" title="Close">✕</button>
+    </div>
+    <div class="modal-body">
+      <video id="scanner-video" style="display:block;width:100%;max-height:60vh;background:#000" muted playsinline></video>
+    </div>
+  </div>
+</div>
+
 <!-- ── Barcode Search Modal (stacked over #modal-form) ── -->
 <div class="modal-backdrop" id="modal-barcode-search">
   <div class="modal" style="max-width:560px">
@@ -1424,7 +1450,7 @@
         <div style="height:1px;background:var(--border);margin:0.25rem 0"></div>
         <div>
           <div style="font-size:13px;font-weight:500;color:var(--ink)">Refresh Metadata</div>
-          <div style="font-size:12px;color:var(--ink-light);margin-top:2px">Re-fetches Discogs-sourced fields (artist, label, format, valuation) for records already in SleeveNotes. Your purchase details, condition and notes are never touched. ~30 records per minute.</div>
+          <div style="font-size:12px;color:var(--ink-light);margin-top:2px">Re-fetches Discogs-sourced fields (artist, label, format, valuation, barcodes) for records already in SleeveNotes. Your purchase details, condition and notes are never touched. ~30 records per minute.</div>
         </div>
         <div id="fetch-range-btns" style="display:flex;flex-wrap:wrap;gap:0.5rem;"></div>
         <div id="fetch-progress" class="hidden" style="display:flex;flex-direction:column;gap:0.4rem;">
@@ -1691,6 +1717,9 @@ let pendingUpdates = [];
 let _serverWishlistItems = [];
 let _lastSearchResults = [];
 let _barcodePickCb = null;
+let _barcodeViewOwned = false;  // true: a match already in the collection opens its details
+let _scanStream = null;   // live camera stream while the scanner is open
+let _scanSession = 0;     // bumped on open/close so a stale scan loop stops itself
 
 // ── localStorage helpers ────────────────────────────────────────────────────
 function lsGet(key, fallback) {
@@ -1984,6 +2013,7 @@ function restoreLocalState() {
 // ── Init ───────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
   restoreLocalState();
+  document.getElementById('btn-scan-record').classList.toggle('hidden', !scannerSupported());
   await initPendingQueue();
   updateOnlineState();
   probeHealth();
@@ -2529,6 +2559,7 @@ function openAdd() {
   document.getElementById('sync-fields-btn').classList.add('hidden');
   document.getElementById('barcode-col').classList.remove('hidden');
   document.getElementById('discogs-or-divider').classList.remove('hidden');
+  document.getElementById('barcode-scan-btn').classList.toggle('hidden', !scannerSupported());
   setField('f-barcode', '');
   resetForm();
   openModal('modal-form');
@@ -3682,8 +3713,9 @@ async function doWishlistSearch() {
 
 // Generic, callback-driven release picker. onPick(releaseId) fires on Select.
 // The scanner FR reuses this unchanged.
-function openBarcodeSearch(onPick) {
+function openBarcodeSearch(onPick, viewOwned = false) {
   _barcodePickCb = onPick;
+  _barcodeViewOwned = viewOwned;
   const input = document.getElementById('barcode-search-input');
   const pre = (document.getElementById('f-barcode')?.value || '').trim();
   input.value = pre;
@@ -3691,6 +3723,73 @@ function openBarcodeSearch(onPick) {
   openModal('modal-barcode-search');
   input.focus();
   if (pre) doBarcodeSearch();
+}
+
+// Camera scanner: the browser's own camera + BarcodeDetector, no library.
+// Needs a secure context (HTTPS or localhost); the button stays hidden without support.
+function scannerSupported() {
+  return 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
+}
+
+// Header button: scan, then open the record if it's already in the collection.
+// Otherwise pick a release and open Add Record filled in from it.
+function scanToAdd() {
+  setField('f-barcode', '');
+  openScanner(id => { openAdd(); setField('f-discogs-id', id); fetchDiscogs(); }, true);
+}
+
+// onPick and viewOwned are handed on to the release picker.
+async function openScanner(onPick, viewOwned = false) {
+  const session = ++_scanSession;
+  const video = document.getElementById('scanner-video');
+  openModal('modal-scanner');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    if (session !== _scanSession) { stream.getTracks().forEach(t => t.stop()); return; }
+    _scanStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    const detector = new BarcodeDetector({ formats: ['ean_13', 'upc_a', 'ean_8', 'upc_e'] });
+    while (session === _scanSession) {
+      const [hit] = await detector.detect(video);
+      if (session !== _scanSession) return;
+      if (hit) {
+        closeModal('modal-scanner');
+        setField('f-barcode', hit.rawValue);
+        openBarcodeSearch(onPick, viewOwned);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  } catch (e) {
+    if (session !== _scanSession) return;
+    closeModal('modal-scanner');
+    toast(e.name === 'NotAllowedError'
+      ? 'Camera access is blocked — allow it in the browser, or type the barcode'
+      : 'Couldn\'t scan — type the barcode instead', 'error');
+  }
+}
+
+function stopScanner() {
+  _scanSession++;
+  _scanStream?.getTracks().forEach(t => t.stop());
+  _scanStream = null;
+  document.getElementById('scanner-video').srcObject = null;
+}
+
+// Keep in step with normalise_barcode() in app.py.
+function normaliseBarcode(s) {
+  const digits = String(s || '').replace(/[^0-9]/g, '');
+  return digits.length === 13 && digits.startsWith('0') ? digits.slice(1) : digits;
+}
+
+function ownedRecord(releaseId) {
+  return records.find(rec => String(rec.discogs_id || '').replace(/^r/, '') === String(releaseId));
+}
+
+function barcodeView(recordId) {
+  closeModal('modal-barcode-search');
+  openDetail(recordId);
 }
 
 function barcodePick(id) {
@@ -3703,6 +3802,29 @@ async function doBarcodeSearch() {
   if (!q) return;
   const btn = document.getElementById('barcode-modal-search-btn');
   const results = document.getElementById('barcode-search-results');
+  if (_barcodeViewOwned) {
+    // Barcodes saved with the collection answer this without asking Discogs, so it works offline too.
+    const code = normaliseBarcode(q);
+    const mine = code ? records.filter(rec => (rec.barcodes || []).includes(code)) : [];
+    if (mine.length === 1) {
+      barcodeView(mine[0].id);
+      toast('Already in your collection', 'success');
+      return;
+    }
+    if (mine.length) {
+      results.innerHTML = mine.map(rec => searchResultRow({
+        thumb: rec.cover_file ? imgSrc(rec.cover_file, 's') : '',
+        title: `${rec.artist} - ${rec.title}`,
+        meta: [rec.year, rec.cat_no, rec.format].filter(Boolean).join(' · '),
+        actionHtml: `<button class="btn btn-secondary btn-sm" style="flex-shrink:0" onclick="barcodeView(${rec.id})">View</button>`,
+      })).join('');
+      return;
+    }
+    if (document.body.classList.contains('offline')) {
+      results.innerHTML = '<div style="color:var(--ink-light);font-size:13px;padding:0.5rem 0">No saved barcode in your collection matches. Discogs can\'t be searched while offline.</div>';
+      return;
+    }
+  }
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>';
   results.innerHTML = '<div style="color:var(--ink-light);font-size:13px;padding:0.5rem 0">Searching…</div>';
@@ -3715,10 +3837,21 @@ async function doBarcodeSearch() {
       results.innerHTML = '<div style="color:var(--ink-light);font-size:13px;padding:0.5rem 0">No releases match that barcode.</div>';
       return;
     }
+    if (_barcodeViewOwned) {
+      if (!document.getElementById('modal-barcode-search').classList.contains('open')) return;
+      const owned = items.map(item => ownedRecord(item.id)).filter(Boolean);
+      if (owned.length === 1) {
+        barcodeView(owned[0].id);
+        toast('Already in your collection', 'success');
+        return;
+      }
+    }
     results.innerHTML = items.map(item => {
       const meta = [item.year, item.country, item.catno, item.format].filter(Boolean).join(' · ');
-      const inColl = records.some(rec => String(rec.discogs_id || '').replace(/^r/, '') === String(item.id));
-      const actionHtml = inColl
+      const inColl = ownedRecord(item.id);
+      const actionHtml = inColl && _barcodeViewOwned
+        ? `<button class="btn btn-secondary btn-sm" style="flex-shrink:0" onclick="barcodeView(${inColl.id})">View</button>`
+        : inColl
         ? `<span style="font-size:12px;color:var(--ink-light);white-space:nowrap;flex-shrink:0">In collection</span>`
         : `<button class="btn btn-primary btn-sm" style="flex-shrink:0" onclick="barcodePick('${esc(item.id)}')">Select</button>`;
       return searchResultRow({ thumb: item.thumb, title: item.title, meta, actionHtml });
@@ -4082,7 +4215,10 @@ function val(id) { return document.getElementById(id)?.value || ''; }
 function setField(id, v) { const el = document.getElementById(id); if (el) el.value = v ?? ''; }
 
 function openModal(id) { document.getElementById(id).classList.add('open'); }
-function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function closeModal(id) {
+  document.getElementById(id).classList.remove('open');
+  if (id === 'modal-scanner') stopScanner();
+}
 
 // Lightbox: accepts either a bare URL string (single image, no chrome) or an
 // array of image objects [{filename, is_cover}] + start index + record id.
@@ -4252,6 +4388,7 @@ window.addEventListener('offline', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    if (_scanStream) closeModal('modal-scanner');
     clearTimeout(_reachabilityPollTimer);
     _reachabilityPollTimer = null;
   } else if (navigator.onLine) {

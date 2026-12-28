@@ -59,7 +59,8 @@ As a disclaimer I have a developer background but this was ripe for AI-assisted 
 ## Features
 
 **Collection management**
-- Add records manually or via Discogs release ID lookup
+- Add records manually, by Discogs release ID, or by barcode
+- Scan a barcode with your phone to see whether you already own a record, or to add it (Chrome on Android; needs HTTPS)
 - Metadata pulled automatically: artist, title, label, catalogue number, year, format, cover art, tracklist
 - Track purchase details: retailer, order reference, price, P&P, condition (media and sleeve), and notes
 - Current market valuation sourced from the Discogs marketplace (lowest listing price)

@@ -189,6 +189,12 @@ def init_db():
             type       TEXT NOT NULL DEFAULT 'track',
             seq        INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS barcodes (
+            discogs_id TEXT NOT NULL,
+            barcode    TEXT NOT NULL,
+            PRIMARY KEY (discogs_id, barcode)
+        );
+        CREATE INDEX IF NOT EXISTS idx_barcodes_barcode ON barcodes(barcode);
         CREATE TABLE IF NOT EXISTS wishlist (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             master_id    TEXT NOT NULL UNIQUE,
@@ -402,6 +408,22 @@ def upsert_tracklist(discogs_id: str, tracks: list):
                 (discogs_id, t.get("position", ""), t.get("title", ""),
                  t.get("duration", ""), t.get("type_", "track"), seq)
             )
+
+def normalise_barcode(s) -> str:
+    """Digits only; a 13-digit code with a leading zero is the same as its 12-digit form.
+    Keep in step with normaliseBarcode() in static/index.html."""
+    digits = re.sub(r"[^0-9]", "", str(s or ""))
+    return digits[1:] if len(digits) == 13 and digits.startswith("0") else digits
+
+def upsert_barcodes(discogs_id: str, identifiers: list):
+    """Replace a release's barcodes with those in Discogs' identifiers list."""
+    codes = {normalise_barcode(i.get("value")) for i in identifiers or [] if i.get("type") == "Barcode"}
+    with get_db() as conn:
+        conn.execute("DELETE FROM barcodes WHERE discogs_id = ?", (discogs_id,))
+        conn.executemany(
+            "INSERT INTO barcodes (discogs_id, barcode) VALUES (?,?)",
+            [(discogs_id, c) for c in sorted(codes) if c],
+        )
 
 # ── Collection import helpers ─────────────────────────────────────────────────
 
@@ -776,6 +798,7 @@ async def _refresh_from_discogs(client, hdrs: dict, record_id: int, discogs_id: 
         downloaded = await download_all_images(data.get("images", []), f"r{rid}", hdrs)
         cover_file = upsert_images(f"r{rid}", downloaded, preserve_cover=True)
         upsert_tracklist(f"r{rid}", data.get("tracklist", []))
+        upsert_barcodes(f"r{rid}", data.get("identifiers", []))
         stats = stats_resp.json() if stats_resp.status_code == 200 else {}
         lp = stats.get("lowest_price") or {}
         valuation = float(lp.get("value") or 0)
@@ -959,6 +982,7 @@ async def fetch_discogs(release_id: str):
     downloaded = await download_all_images(data.get("images", []), f"r{rid}", hdrs)
     cover_file = upsert_images(f"r{rid}", downloaded, preserve_cover=True)
     upsert_tracklist(f"r{rid}", data.get("tracklist", []))
+    upsert_barcodes(f"r{rid}", data.get("identifiers", []))
     labels = data.get("labels", [])
     label = labels[0].get("name", "") if labels else ""
     cat_no = labels[0].get("catno", "") if labels else ""
@@ -1010,7 +1034,13 @@ def list_records():
             rows = conn.execute(
                 "SELECT * FROM records WHERE deleted_at IS NULL ORDER BY id"
             ).fetchall()
-        return [row_to_dict(r) for r in rows]
+            barcodes: dict[str, list[str]] = {}
+            for b in conn.execute("SELECT discogs_id, barcode FROM barcodes ORDER BY barcode"):
+                barcodes.setdefault(b["discogs_id"], []).append(b["barcode"])
+        return [
+            {**row_to_dict(r), "barcodes": barcodes.get("r" + str(r["discogs_id"]).lstrip("r"), [])}
+            for r in rows
+        ]
     except sqlite3.OperationalError:
         init_db()
         return []
@@ -1081,6 +1111,7 @@ async def refresh_record(record_id: int):
     downloaded = await download_all_images(data.get("images", []), f"r{rid}", hdrs)
     cover_file = upsert_images(f"r{rid}", downloaded, preserve_cover=True) or row["cover_file"]
     upsert_tracklist(f"r{rid}", data.get("tracklist", []))
+    upsert_barcodes(f"r{rid}", data.get("identifiers", []))
     labels = data.get("labels", [])
     label = labels[0].get("name", "") if labels else ""
     cat_no = labels[0].get("catno", "") if labels else ""
@@ -1137,6 +1168,7 @@ def format_db():
     with get_db() as conn:
         conn.execute("DELETE FROM records")
         conn.execute("DELETE FROM tracklist")
+        conn.execute("DELETE FROM barcodes")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='records'")
     return {"ok": True}
 
@@ -1148,6 +1180,7 @@ def factory_reset():
     with get_db() as conn:
         conn.execute("DELETE FROM records")
         conn.execute("DELETE FROM tracklist")
+        conn.execute("DELETE FROM barcodes")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='records'")
         for key, value in SETTINGS_DEFAULTS.items():
             conn.execute(
@@ -1426,6 +1459,7 @@ async def import_db(file: UploadFile = File(...)):
     DB_PATH.unlink(missing_ok=True)
     with get_db() as conn:
         conn.executescript(sql)
+    init_db()  # adds any table an older backup lacks
     _cached_api_key = None
     return {"ok": True}
 
@@ -1456,6 +1490,7 @@ async def import_all(file: UploadFile = File(...)):
         DB_PATH.unlink(missing_ok=True)
         with get_db() as conn:
             conn.executescript(sql)
+        init_db()  # adds any table an older backup lacks
         _cached_api_key = None
         IMAGES_DIR.mkdir(parents=True, exist_ok=True)
         img_count = 0
